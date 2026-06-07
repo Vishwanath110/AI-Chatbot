@@ -50,7 +50,7 @@ For production, you MUST use a hosted database (not SQLite).
 
 ### Step 1: Revoke Exposed API Key
 1. Go to [console.groq.com/keys](https://console.groq.com/keys)
-2. Delete the key: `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`
+2. Delete any previously exposed keys
 3. Create a NEW key and copy it
 
 ### Step 2: Update Local .streamlit/secrets.toml
