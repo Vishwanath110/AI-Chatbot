@@ -71,27 +71,32 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 # ---------------- DATABASE ----------------
 def init_db():
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
+    try:
+        conn = sqlite3.connect("app.db")
+        c = conn.cursor()
 
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE,
-            email TEXT,
-            password TEXT
-        )
-    """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE,
+                email TEXT,
+                password TEXT
+            )
+        """)
 
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS usage (
-            username TEXT,
-            count INTEGER DEFAULT 0
-        )
-    """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS usage (
+                username TEXT,
+                count INTEGER DEFAULT 0
+            )
+        """)
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+        conn.close()
+    except sqlite3.Error as e:
+        logger.error(f"Failed to initialize database: {e}")
+        st.error("Failed to initialize the database. Please check file permissions and disk space.")
+        st.stop()
 
 init_db()
 
@@ -137,10 +142,10 @@ def login_user(username, email, password):
         data = c.fetchone()
         
         if data:
-            st.session_state.user = data[0]
-            st.session_state.email = data[1]
             is_valid = pwd_context.verify(password, data[2])
             if is_valid:
+                st.session_state.user = data[0]
+                st.session_state.email = data[1]
                 logger.info(f"User logged in: {data[0]}")
             return is_valid
         
@@ -155,29 +160,35 @@ def login_user(username, email, password):
 # ---------------- USAGE ----------------
 def get_usage(username):
     conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    c.execute("SELECT count FROM usage WHERE username=?", (username,))
-    data = c.fetchone()
-
-    conn.close()
-    return data[0] if data else 0
+    try:
+        c = conn.cursor()
+        c.execute("SELECT count FROM usage WHERE username=?", (username,))
+        data = c.fetchone()
+        return data[0] if data else 0
+    except sqlite3.Error as e:
+        logger.error(f"Failed to fetch usage for {username}: {e}")
+        return 0
+    finally:
+        conn.close()
 
 
 def increment_usage(username):
     conn = sqlite3.connect("app.db")
-    c = conn.cursor()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT count FROM usage WHERE username=?", (username,))
+        data = c.fetchone()
 
-    c.execute("SELECT count FROM usage WHERE username=?", (username,))
-    data = c.fetchone()
+        if data:
+            c.execute("UPDATE usage SET count = count + 1 WHERE username=?", (username,))
+        else:
+            c.execute("INSERT INTO usage (username, count) VALUES (?, 1)", (username,))
 
-    if data:
-        c.execute("UPDATE usage SET count = count + 1 WHERE username=?", (username,))
-    else:
-        c.execute("INSERT INTO usage (username, count) VALUES (?, 1)", (username,))
-
-    conn.commit()
-    conn.close()
+        conn.commit()
+    except sqlite3.Error as e:
+        logger.error(f"Failed to update usage for {username}: {e}")
+    finally:
+        conn.close()
 
 LIMIT = 10
 
@@ -271,6 +282,7 @@ def process_file(uploaded_file):
     if not uploaded_file:
         return None
     
+    file_path = None
     try:
         # Validate file size
         if uploaded_file.size > MAX_FILE_SIZE:
@@ -301,6 +313,12 @@ def process_file(uploaded_file):
         logger.error(f"Error processing PDF: {e}")
         st.error(f"Error processing PDF: {str(e)[:100]}")
         return None
+    finally:
+        if file_path:
+            try:
+                Path(file_path).unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(f"Failed to remove temp file {file_path}: {e}")
 
 
 def get_context(db, query):
@@ -311,6 +329,7 @@ def get_context(db, query):
             return "\n".join([r.page_content for r in results])
         except Exception as e:
             logger.error(f"Error retrieving context: {e}")
+            st.warning("Could not retrieve context from uploaded PDF. Generating without it.")
             return ""
     return ""
 
@@ -366,6 +385,9 @@ elif page == "Instagram":
                     messages=[{"role": "user", "content": f"{context}\nInstagram content for {topic}"}]
                 )
 
+                if not output.choices or not output.choices[0].message.content:
+                    raise ValueError("Empty response from AI model")
+
                 increment_usage(st.session_state.user)
                 st.write(output.choices[0].message.content)
                 logger.info(f"Instagram content generated for: {topic}")
@@ -400,6 +422,9 @@ elif page == "YouTube":
                     model="llama-3.3-70b-versatile",
                     messages=[{"role": "user", "content": f"{context}\nYouTube script for {topic}"}]
                 )
+
+                if not output.choices or not output.choices[0].message.content:
+                    raise ValueError("Empty response from AI model")
 
                 increment_usage(st.session_state.user)
                 st.write(output.choices[0].message.content)
@@ -436,6 +461,9 @@ elif page == "Ideas":
                     model="llama-3.3-70b-versatile",
                     messages=[{"role": "user", "content": f"{context}\n10 ideas for {topic}"}]
                 )
+
+                if not output.choices or not output.choices[0].message.content:
+                    raise ValueError("Empty response from AI model")
 
                 increment_usage(st.session_state.user)
                 st.write(output.choices[0].message.content)
