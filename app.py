@@ -1,6 +1,5 @@
 import os
 import uuid
-import sqlite3
 import streamlit as st
 import logging
 from pathlib import Path
@@ -14,6 +13,11 @@ from langchain_community.vectorstores import FAISS
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import CharacterTextSplitter
+
+# Shared utilities
+from utils.db import init_db, create_user, login_user, get_usage
+from utils.content import render_content_page
+from utils.ui import build_menu_styles
 
 # ---------------- LOGGING ----------------
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -70,116 +74,7 @@ cleanup_temp_files()
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 
 # ---------------- DATABASE ----------------
-def init_db():
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE,
-            email TEXT,
-            password TEXT
-        )
-    """)
-
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS usage (
-            username TEXT,
-            count INTEGER DEFAULT 0
-        )
-    """)
-
-    conn.commit()
-    conn.close()
-
 init_db()
-
-# ---------------- AUTH ----------------
-def create_user(username, email, password):
-    """Create a new user account"""
-    if not username or len(username) < 3:
-        return False, "Username must be at least 3 characters"
-    if not password or len(password) < 6:
-        return False, "Password must be at least 6 characters"
-    
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    try:
-        hashed_pw = pwd_context.hash(password)
-
-        c.execute(
-            "INSERT INTO users (username, email, password) VALUES (?, ?, ?)",
-            (username, email, hashed_pw)
-        )
-        conn.commit()
-        logger.info(f"User created: {username}")
-        return True, "Account created successfully"
-
-    except sqlite3.IntegrityError:
-        logger.warning(f"Signup failed: Username already exists - {username}")
-        return False, "Username already exists"
-    except Exception as e:
-        logger.error(f"Signup error: {e}")
-        return False, "An error occurred during signup"
-    finally:
-        conn.close()
-
-
-def login_user(username, email, password):
-    """Authenticate user"""
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    try:
-        c.execute("SELECT username, email, password FROM users WHERE username=? or email=?", (username, email))
-        data = c.fetchone()
-        
-        if data:
-            st.session_state.user = data[0]
-            st.session_state.email = data[1]
-            is_valid = pwd_context.verify(password, data[2])
-            if is_valid:
-                logger.info(f"User logged in: {data[0]}")
-            return is_valid
-        
-        logger.warning(f"Login attempt failed for: {username or email}")
-        return False
-    except Exception as e:
-        logger.error(f"Login error: {e}")
-        return False
-    finally:
-        conn.close()
-
-# ---------------- USAGE ----------------
-def get_usage(username):
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    c.execute("SELECT count FROM usage WHERE username=?", (username,))
-    data = c.fetchone()
-
-    conn.close()
-    return data[0] if data else 0
-
-
-def increment_usage(username):
-    conn = sqlite3.connect("app.db")
-    c = conn.cursor()
-
-    c.execute("SELECT count FROM usage WHERE username=?", (username,))
-    data = c.fetchone()
-
-    if data:
-        c.execute("UPDATE usage SET count = count + 1 WHERE username=?", (username,))
-    else:
-        c.execute("INSERT INTO usage (username, count) VALUES (?, 1)", (username,))
-
-    conn.commit()
-    conn.close()
-
-LIMIT = 10
 
 # ---------------- SESSION ----------------
 if "logged_in" not in st.session_state:
@@ -194,22 +89,12 @@ def login():
         options=["Login", "Signup"],
         icons=["house", "create"],
         orientation="horizontal",
-        styles={
-            "container": {"padding": "5px", "background-color": "#f5b1b4","border": "1px solid black"},
-            "icon": {"color": "#0e0e0e", "font-size": "18px"},
-            "nav-link": {
-                "font-size": "14px",
-                "color": "#111111",
-                "text-align": "center",
-                "margin": "3px",
-            },
-            "nav-link-selected": {
-                "background-color": "#e35252",
-                "color": "white",
-                "font-weight": "bold",
-            },
-            
-        },
+        styles=build_menu_styles(
+            bg_color="#f5b1b4",
+            selected_bg="#e35252",
+            text_color="#111111",
+            icon_color="#0e0e0e",
+        ),
     )
 
     username = st.text_input("Username")
@@ -218,7 +103,7 @@ def login():
 
     if choice == "Signup":
         if st.button("Create Account", use_container_width=True):
-            success, message = create_user(username, email, password)
+            success, message = create_user(username, email, password, pwd_context)
             if success:
                 st.success(f"✅ {message}")
             else:
@@ -226,7 +111,7 @@ def login():
 
     else:
         if st.button("Login", use_container_width=True):
-            if login_user(username, email, password):
+            if login_user(username, email, password, pwd_context, st.session_state):
                 st.session_state.logged_in = True
                 st.rerun()
             else:
@@ -242,22 +127,12 @@ selected = option_menu(
     options=["Dashboard", "Instagram", "YouTube", "Ideas", "Profile"],
     icons=["house", "instagram", "youtube", "lightbulb", "person"],
     orientation="horizontal",
-    styles={
-        "container": {"padding": "5px", "background-color": "#bd834a"},
-        "icon": {"color": "#ebf1f3", "font-size": "18px"},
-        "nav-link": {
-            "font-size": "14px",
-            "color": "#ebf1f3",
-            "text-align": "center",
-            "margin": "3px",
-            "border-radius": "8px",
-        },
-        "nav-link-selected": {
-            "background-color": "#402b02",
-            "color": "white",
-            "font-weight": "bold",
-        },
-    },
+    styles=build_menu_styles(
+        bg_color="#bd834a",
+        selected_bg="#402b02",
+        text_color="#ebf1f3",
+        icon_color="#ebf1f3",
+    ),
 )
 
 page = selected
@@ -314,6 +189,36 @@ def get_context(db, query):
             return ""
     return ""
 
+LIMIT = 10
+
+# ---------------- CONTENT PAGES ----------------
+CONTENT_PAGES = {
+    "Instagram": {
+        "title": "📸 Instagram Generator",
+        "input_placeholder": "Enter your content idea...",
+        "prompt_template": "{context}\nInstagram content for {topic}",
+        "spinner_text": "Generating content...",
+        "content_type": "Instagram content",
+        "button_label": "Generate",
+    },
+    "YouTube": {
+        "title": "🎬 YouTube Generator",
+        "input_placeholder": "Enter video idea...",
+        "prompt_template": "{context}\nYouTube script for {topic}",
+        "spinner_text": "Generating script...",
+        "content_type": "YouTube script",
+        "button_label": "Generate",
+    },
+    "Ideas": {
+        "title": "💡 Ideas Generator",
+        "input_placeholder": "Enter niche or topic...",
+        "prompt_template": "{context}\n10 ideas for {topic}",
+        "spinner_text": "Generating ideas...",
+        "content_type": "Ideas",
+        "button_label": "Generate Ideas",
+    },
+}
+
 # ---------------- DASHBOARD ----------------
 if page == "Dashboard":
     st.title("📊 Dashboard")
@@ -338,111 +243,16 @@ if page == "Dashboard":
 
         st.info("🚀 Your AI Content Engine is ready!")
 
-# ---------------- INSTAGRAM ----------------
-elif page == "Instagram":
-    st.title("📸 Instagram Generator")
-
-    topic = st.text_input("Enter topic", placeholder="Enter your content idea...")
-    uploaded_file = st.file_uploader("Upload PDF (optional)", type="pdf")
-
-    if st.button("Generate", use_container_width=True):
-        if not topic or len(topic.strip()) < 2:
-            st.error("Please enter a topic")
-            st.stop()
-        
-        if get_usage(st.session_state.user) >= LIMIT:
-            st.error("🚫 Limit reached")
-            if st.button("💳 Upgrade Plan", use_container_width=True):
-                st.session_state.show_upgrade = True
-            st.stop()
-
-        try:
-            with st.spinner("Generating content..."):
-                db = process_file(uploaded_file)
-                context = get_context(db, topic)
-
-                output = client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[{"role": "user", "content": f"{context}\nInstagram content for {topic}"}]
-                )
-
-                increment_usage(st.session_state.user)
-                st.write(output.choices[0].message.content)
-                logger.info(f"Instagram content generated for: {topic}")
-        except Exception as e:
-            logger.error(f"Error generating Instagram content: {e}")
-            st.error(f"Error generating content: {str(e)[:100]}")
-
-# ---------------- YOUTUBE ----------------
-elif page == "YouTube":
-    st.title("🎬 YouTube Generator")
-
-    topic = st.text_input("Enter topic", placeholder="Enter video idea...")
-    uploaded_file = st.file_uploader("Upload PDF", type="pdf")
-
-    if st.button("Generate", use_container_width=True):
-        if not topic or len(topic.strip()) < 2:
-            st.error("Please enter a topic")
-            st.stop()
-        
-        if get_usage(st.session_state.user) >= LIMIT:
-            st.error("🚫 Limit reached")
-            if st.button("💳 Upgrade Plan", use_container_width=True,disabled=True):
-                st.session_state.show_upgrade = True
-            st.stop()
-
-        try:
-            with st.spinner("Generating script..."):
-                db = process_file(uploaded_file)
-                context = get_context(db, topic)
-
-                output = client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[{"role": "user", "content": f"{context}\nYouTube script for {topic}"}]
-                )
-
-                increment_usage(st.session_state.user)
-                st.write(output.choices[0].message.content)
-                logger.info(f"YouTube script generated for: {topic}")
-        except Exception as e:
-            logger.error(f"Error generating YouTube script: {e}")
-            st.error(f"Error generating script: {str(e)[:100]}")
-
-# ---------------- IDEAS ----------------
-elif page == "Ideas":
-    st.title("💡 Ideas Generator")
-
-    topic = st.text_input("Enter topic", placeholder="Enter niche or topic...")
-    uploaded_file = st.file_uploader("Upload PDF", type="pdf")
-
-    if st.button("Generate Ideas", use_container_width=True):
-        if not topic or len(topic.strip()) < 2:
-            st.error("Please enter a topic")
-            st.stop()
-        
-        if get_usage(st.session_state.user) >= LIMIT:
-            st.error("🚫 Limit reached")
-            if st.button("💳 Upgrade Plan", use_container_width=True):
-                st.session_state.show_upgrade = True
-
-            st.stop()
-        
-        try:
-            with st.spinner("Generating ideas..."):
-                db = process_file(uploaded_file)
-                context = get_context(db, topic)
-
-                output = client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[{"role": "user", "content": f"{context}\n10 ideas for {topic}"}]
-                )
-
-                increment_usage(st.session_state.user)
-                st.write(output.choices[0].message.content)
-                logger.info(f"Ideas generated for: {topic}")
-        except Exception as e:
-            logger.error(f"Error generating ideas: {e}")
-            st.error(f"Error generating ideas: {str(e)[:100]}")
+# ---------------- CONTENT GENERATION (Instagram / YouTube / Ideas) ----------------
+elif page in CONTENT_PAGES:
+    cfg = CONTENT_PAGES[page]
+    render_content_page(
+        **cfg,
+        client=client,
+        limit=LIMIT,
+        process_file_fn=process_file,
+        get_context_fn=get_context,
+    )
 
 # ---------------- PROFILE ----------------
 elif page == "Profile":
@@ -457,4 +267,3 @@ elif page == "Profile":
     if st.button("Logout"):
         st.session_state.logged_in = False
         st.rerun()
-
